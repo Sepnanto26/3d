@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sabira V7 - Realism Physics</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #050505; font-family: 'Segoe UI', sans-serif; }
+        
+        /* UI Mewah */
+        #ui-layer {
+            position: absolute; bottom: 30px; left: 50%;
+            transform: translateX(-50%);
+            width: auto;
+            text-align: center;
+            color: rgba(255, 255, 255, 0.9);
+            z-index: 10;
+            background: rgba(10, 10, 20, 0.7);
+            padding: 15px 40px;
+            border-radius: 50px;
+            border: 1px solid rgba(100, 200, 255, 0.3);
+            backdrop-filter: blur(15px);
+            pointer-events: none;
+            display: flex; gap: 25px;
+            box-shadow: 0 10px 40px rgba(0,0,0,0.5);
+        }
+
+        .status-item { font-size: 0.9rem; font-weight: 600; text-transform: uppercase; letter-spacing: 1px; color: #ccc; }
+        .highlight { color: #00ffff; font-weight: 800; text-shadow: 0 0 10px rgba(0,255,255,0.5); }
+        .love-text { color: #ff0055; font-weight: 800; text-shadow: 0 0 10px rgba(255,0,80,0.5); }
+        .gold-text { color: #ffcc00; font-weight: 800; text-shadow: 0 0 10px rgba(255,200,0,0.5); }
+
+        #active-status {
+            position: absolute; top: 30px; width: 100%; text-align: center;
+            font-size: 2.2rem; font-weight: 900; color: white;
+            text-shadow: 0 0 30px rgba(255,255,255,0.4);
+            pointer-events: none; opacity: 0.9; letter-spacing: 3px;
+        }
+
+        #loader {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            color: #00ffff; font-size: 1.2rem; font-weight: bold; text-align: center;
+            text-shadow: 0 0 10px black;
+        }
+
+        #input_video { display: none; }
+    </style>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+</head>
+<body>
+
+    <div id="loader">GENERATING GLOW TEXTURE...<br>Izinkan Kamera</div>
+    <div id="active-status">MENUNGGU...</div>
+
+    <div id="ui-layer">
+        <div class="status-item">🖐 Buka = <span class="highlight">REAL DUST</span></div>
+        <div class="status-item">✊ Tinju = <span class="gold-text">BOLA</span></div>
+        <div class="status-item">🫰 Saranghaeyo = <span class="love-text">SABIRA</span></div>
+        <div class="status-item">👐 2 Tangan = <span class="highlight">BUNGA</span></div>
+    </div>
+
+    <video id="input_video"></video>
+
+<script>
+    // --- KONFIGURASI REALISTIS ---
+    const PARTICLE_COUNT = 20000; 
+    
+    // --- VARIABEL ---
+    let scene, camera, renderer, particles, geometry;
+    let targetPositions = { sphere:[], flower:[], loveSabira:[] };
+    // Data tambahan per partikel untuk fisika realistis
+    let particleOffsets = []; // Jarak acak dari pusat (untuk mode cosmic)
+    let particleSpeeds = [];  // Kecepatan unik tiap partikel (agar tidak kaku)
+    
+    let currentMode = 'COSMIC'; 
+    let handCenter = new THREE.Vector3(0,0,0);
+    let handDetected = false;
+    let time = 0;
+    const statusLabel = document.getElementById('active-status');
+
+    // --- INIT ---
+    function init() {
+        scene = new THREE.Scene();
+        // Fog halus agar ada kedalaman
+        scene.fog = new THREE.FogExp2(0x050505, 0.015);
+
+        camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.z = 40;
+
+        renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        document.body.appendChild(renderer.domElement);
+
+        setupParticles();
+        setupMediaPipe();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+    }
+
+    // --- GENERATE PARTIKEL & TEXTURE ---
+    function setupParticles() {
+        const pos = new Float32Array(PARTICLE_COUNT * 3);
+        const col = new Float32Array(PARTICLE_COUNT * 3);
+        const textPoints = generateTextPoints("SABIRA");
+
+        for(let i=0; i<PARTICLE_COUNT; i++) {
+            // 1. DATA FISIKA COSMIC (Offset Acak)
+            // Ini membuat mereka tetap "berantakan" tapi punya rumah relatif terhadap tangan
+            particleOffsets.push({
+                x: (Math.random() - 0.5) * 80, // Sebaran Lebar
+                y: (Math.random() - 0.5) * 60, // Sebaran Tinggi
+                z: (Math.random() - 0.5) * 40  // Kedalaman
+            });
+            
+            // Kecepatan berbeda tiap partikel (0.05 sampai 0.15)
+            // Ini kunci agar gerakan terlihat "Real" dan organik
+            particleSpeeds.push(0.05 + Math.random() * 0.15);
+
+            // 2. SPHERE
+            const phi = Math.acos(-1 + (2 * i) / PARTICLE_COUNT);
+            const theta = Math.sqrt(PARTICLE_COUNT * Math.PI) * phi;
+            const r = 8;
+            targetPositions.sphere.push(r*Math.cos(theta)*Math.sin(phi), r*Math.sin(theta)*Math.sin(phi), r*Math.cos(phi));
+
+            // 3. FLOWER
+            const fU = Math.random() * Math.PI * 2;
+            const fV = Math.random() * Math.PI;
+            const k = 4; 
+            const fR = 9 + 4 * Math.cos(k * fU) * Math.sin(fV);
+            targetPositions.flower.push(
+                fR * Math.cos(fU) * Math.sin(fV), 
+                fR * Math.sin(fU) * Math.sin(fV), 
+                fR * Math.cos(fV) * 0.4
+            );
+
+            // 4. LOVE + SABIRA
+            let lx, ly, lz;
+            if (i < PARTICLE_COUNT * 0.65) {
+                const t = Math.random() * Math.PI * 2;
+                const hx = 16 * Math.pow(Math.sin(t), 3);
+                const hy = 13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t);
+                const hz = (Math.random() - 0.5) * 4;
+                lx = hx * 0.45; ly = (hy * 0.45) + 4; lz = hz;
+            } else {
+                const pt = textPoints[i % textPoints.length];
+                lx = pt.x * 1.1; ly = (pt.y * 1.1) - 7; lz = 0;
+            }
+            targetPositions.loveSabira.push(lx, ly, lz);
+
+            // Posisi Awal (Sesuai Offset Cosmic)
+            pos[i*3] = particleOffsets[i].x;
+            pos[i*3+1] = particleOffsets[i].y;
+            pos[i*3+2] = particleOffsets[i].z;
+
+            // Warna Awal (Putih/Biru Bintang)
+            col[i*3]=0.8; col[i*3+1]=0.9; col[i*3+2]=1.0;
+        }
+
+        geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        geometry.setAttribute('color', new THREE.BufferAttribute(col, 3));
+
+        // MATERIAL DENGAN TEXTURE GLOW
+        const sprite = getGlowTexture();
+        const mat = new THREE.PointsMaterial({
+            size: 0.8, // Ukuran partikel sedikit lebih besar karena glow
+            map: sprite,
+            vertexColors: true,
+            blending: THREE.AdditiveBlending, // Agar bercahaya saat tumpuk
+            depthWrite: false,
+            transparent: true,
+            opacity: 0.8
+        });
+
+        particles = new THREE.Points(geometry, mat);
+        scene.add(particles);
+        document.getElementById('loader').style.display = 'none';
+    }
+
+    // Helper: Membuat Tekstur Bulat Bercahaya (Tanpa File Gambar)
+    function getGlowTexture() {
+        const canvas = document.createElement('canvas');
+        canvas.width = 32; canvas.height = 32;
+        const ctx = canvas.getContext('2d');
+        const grad = ctx.createRadialGradient(16,16,0, 16,16,16);
+        grad.addColorStop(0, 'rgba(255,255,255,1)');
+        grad.addColorStop(0.2, 'rgba(255,255,255,0.8)');
+        grad.addColorStop(0.5, 'rgba(255,255,255,0.2)');
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0,0,32,32);
+        const tex = new THREE.Texture(canvas);
+        tex.needsUpdate = true;
+        return tex;
+    }
+
+    function generateTextPoints(txt) {
+        const c = document.createElement('canvas'); const cx = c.getContext('2d');
+        c.width=500; c.height=150; cx.font='900 100px Arial'; cx.fillStyle='white'; cx.textAlign='center';
+        cx.fillText(txt, 250, 100);
+        const d = cx.getImageData(0,0,500,150).data; const pts=[];
+        for(let y=0;y<150;y+=3) for(let x=0;x<500;x+=3) {
+            if(d[(y*500+x)*4+3]>128) pts.push({x:(x-250)*0.07, y:-(y-75)*0.07});
+        }
+        return pts.length?pts:[{x:0,y:0}];
+    }
+
+    // --- MEDIA PIPE ---
+    function setupMediaPipe() {
+        const video = document.getElementById('input_video');
+        const hands = new Hands({locateFile:(f)=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`});
+        
+        hands.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+
+        hands.onResults((res) => {
+            const lms = res.multiHandLandmarks;
+
+            if (lms && lms.length === 2) {
+                setMode('FLOWER', "🌸 BUNGA MEKAR", '#ff00ff');
+                const p1 = lms[0][9]; const p2 = lms[1][9];
+                handCenter.set( ((1-p1.x-0.5)*50 + (1-p2.x-0.5)*50)/2, ((0.5-p1.y)*40 + (0.5-p2.y)*40)/2, 0 );
+                handDetected = true;
+                return;
+            }
+
+            if (lms && lms.length === 1) {
+                const lm = lms[0];
+                const wrist = lm[0];
+                
+                // Set target center tangan
+                handCenter.set((1-lm[9].x-0.5)*60, (0.5-lm[9].y)*45, 0); 
+                handDetected = true;
+
+                const midClosed = dist(lm[12], wrist) < dist(lm[9], wrist);
+                const ringClosed = dist(lm[16], wrist) < dist(lm[13], wrist);
+                const pinkyClosed = dist(lm[20], wrist) < dist(lm[17], wrist);
+                const isPinching = dist(lm[4], lm[8]) < 0.08;
+
+                if (midClosed && ringClosed && pinkyClosed) {
+                    setMode('SPHERE', "👊 BOLA PADAT", '#ffaa00');
+                } else if (isPinching) {
+                    setMode('LOVE_SABIRA', "💖 SABIRA", '#ff0055');
+                } else {
+                    setMode('COSMIC', "✨ REAL DUST", '#00ffff');
+                }
+            } else {
+                handDetected = false;
+                setMode('COSMIC', "CARI TANGAN...", 'rgba(255,255,255,0.5)');
+            }
+        });
+
+        const cam = new Camera(video,{onFrame:async()=>{await hands.send({image:video})},width:640,height:480});
+        cam.start();
+    }
+
+    function dist(p1,p2){ return Math.sqrt(Math.pow(p1.x-p2.x,2)+Math.pow(p1.y-p2.y,2)); }
+    function setMode(mode, txt, col) { 
+        currentMode = mode; statusLabel.innerText = txt; statusLabel.style.color = col; statusLabel.style.textShadow = `0 0 30px ${col}`;
+    }
+
+    // --- PHYSICS ANIMATION ---
+    function animate() {
+        requestAnimationFrame(animate);
+        time += 0.01;
+
+        const pos = geometry.attributes.position.array;
+        const col = geometry.attributes.color.array;
+
+        let tArr;
+        if(currentMode==='SPHERE') tArr=targetPositions.sphere;
+        else if(currentMode==='FLOWER') tArr=targetPositions.flower;
+        else if(currentMode==='LOVE_SABIRA') tArr=targetPositions.loveSabira;
+
+        for(let i=0; i<PARTICLE_COUNT; i++) {
+            const ix = i*3;
+            let tx, ty, tz;
+            let speed = particleSpeeds[i]; // Ambil kecepatan unik partikel ini
+
+            // --- LOGIKA POSISI ---
+            if (currentMode === 'COSMIC') {
+                // === MODE REAL DUST ===
+                // Target adalah: Posisi Tangan + Offset Unik Partikel
+                // Ini membuat "awan" mengikuti tangan, tapi setiap partikel punya posisi relatif sendiri (berantakan)
+                if(handDetected) {
+                    tx = handCenter.x + particleOffsets[i].x;
+                    ty = handCenter.y + particleOffsets[i].y;
+                    tz = handCenter.z + particleOffsets[i].z;
+                } else {
+                    // Kalau idle, melayang pelan di tempat offsetnya
+                    tx = particleOffsets[i].x;
+                    ty = particleOffsets[i].y;
+                    tz = particleOffsets[i].z;
+                }
+                
+                // Tambahkan gerakan mengambang (Floating) agar terlihat hidup
+                tx += Math.sin(time + i) * 0.5;
+                ty += Math.cos(time + i * 0.5) * 0.5;
+
+                // Speed untuk cosmic lebih lambat/bervariasi agar ada efek "drag" (terseret)
+                speed *= 0.8; 
+
+            } else {
+                // === MODE BENTUK (Padat) ===
+                tx = tArr[ix]; ty = tArr[ix+1]; tz = tArr[ix+2];
+                
+                // Rotasi
+                const rot = time * 1.5;
+                const x0=tx, z0=tz;
+                tx = x0*Math.cos(rot) - z0*Math.sin(rot);
+                tz = x0*Math.sin(rot) + z0*Math.cos(rot);
+                
+                if(currentMode === 'LOVE_SABIRA') {
+                    const beat = 1 + Math.sin(time*10)*0.05;
+                    tx*=beat; ty*=beat; tz*=beat;
+                }
+                
+                // Snap ke tangan
+                if(handDetected) {
+                    tx += handCenter.x; ty += handCenter.y;
+                }
+
+                // Speed mode bentuk sangat cepat (Snappy)
+                speed = 0.8; 
+            }
+
+            // === LERP PHYSICS ===
+            // Interpolasi posisi sekarang ke target dengan speed individu
+            pos[ix] += (tx - pos[ix]) * speed;
+            pos[ix+1] += (ty - pos[ix+1]) * speed;
+            pos[ix+2] += (tz - pos[ix+2]) * speed;
+
+            // === WARNA ===
+            let r=1, g=1, b=1;
+            if(currentMode==='LOVE_SABIRA') { r=1; g=0; b=0.4; }
+            else if(currentMode==='SPHERE') { r=1; g=0.8; b=0.1; }
+            else if(currentMode==='FLOWER') { r=0.8; g=0.2; b=1.0; if(i%3==0){r=0;g=1;b=1;} }
+            else { 
+                // Warna Cosmic: Putih Kebiruan + Berkedip halus
+                const blink = Math.sin(time * 2 + i) * 0.1;
+                r = 0.6 + blink; g = 0.8 + blink; b = 1.0;
+            }
+
+            col[ix] += (r - col[ix]) * 0.1;
+            col[ix+1] += (g - col[ix+1]) * 0.1;
+            col[ix+2] += (b - col[ix+2]) * 0.1;
+        }
+
+        geometry.attributes.position.needsUpdate = true;
+        geometry.attributes.color.needsUpdate = true;
+        renderer.render(scene, camera);
+    }
+
+    init();
+</script>
+</body>
+</html>
